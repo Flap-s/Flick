@@ -409,17 +409,33 @@ final class SwitcherController {
 
     // MARK: Updates while open
 
+    static let visibleThumbnailLifetime: TimeInterval = 10
+    static let offscreenThumbnailLifetime: TimeInterval = 120
+
     private func windowsChanged() {
         guard sessionActive else { return }
         let before = entries.map(\.key)
         rebuild(keepingSelection: true)
         if entries.isEmpty { cancel(); return }
         if isVisible && entries.map(\.key) != before { render() }
-        if isVisible { captureThumbnails() }
+        // Only windows that just appeared: everything else was captured when the switcher opened.
+        if isVisible { captureThumbnails(onlyMissing: true) }
     }
 
-    private func captureThumbnails() {
-        let windows = entries.compactMap { entry in entry.window.flatMap { WindowTracker.shared.apps[$0.pid]?.windows[$0.id] } }
+    /// Each window capture counts as one "screen access" in macOS's privacy reports, so windows are captured only
+    /// when their picture is missing or getting old, never all of them on every change.
+    private func captureThumbnails(onlyMissing: Bool = false) {
+        let now = Date()
+        let windows = entries.compactMap { entry -> TrackedWindow? in
+            guard let w = entry.window, let tracked = WindowTracker.shared.apps[w.pid]?.windows[w.id], !tracked.isMinimized else { return nil }
+            guard tracked.thumbnail != nil, let date = tracked.thumbnailDate else { return tracked }
+            if onlyMissing { return nil }
+            // What is on screen may have changed since; a window on another Space or of a hidden app can't have
+            // changed in any way the user saw.
+            let maxAge: TimeInterval = w.isOnVisibleSpace && !w.isAppHidden ? Self.visibleThumbnailLifetime : Self.offscreenThumbnailLifetime
+            return now.timeIntervalSince(date) > maxAge ? tracked : nil
+        }
+        guard !windows.isEmpty else { return }
         let scale = (screen ?? NSScreen.main)?.backingScaleFactor ?? 2
         let height = SwitcherLayout.metrics(style: .thumbnails, size: config.appearance.size == .auto ? .large : config.appearance.size,
                                             screen: (screen ?? NSScreen.main)?.visibleFrame.size ?? CGSize(width: 1440, height: 900),
